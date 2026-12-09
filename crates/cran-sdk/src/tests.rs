@@ -1,8 +1,20 @@
 use super::*;
 use reqwest_middleware::{ClientBuilder, Middleware, Next};
 use std::sync::{Arc, Mutex};
+use target_lexicon::{Aarch64Architecture, Architecture};
 use tracing::{Instrument, instrument::WithSubscriber};
 use tracing_subscriber::{Layer, layer::SubscriberExt, registry::LookupSpan};
+
+fn noble() -> BinaryPlatform {
+    BinaryPlatform::Linux(
+        Architecture::X86_64,
+        LinuxDistribution::Ubuntu("noble".parse().unwrap()),
+    )
+}
+
+fn arm64() -> Architecture {
+    Architecture::Aarch64(Aarch64Architecture::Aarch64)
+}
 
 fn parse(input: &str) -> Result<Packages, Box<PackagesParseError>> {
     tokio::runtime::Runtime::new().unwrap().block_on(async {
@@ -409,8 +421,9 @@ async fn all_endpoints_preserve_prefixes_and_native_statuses() {
             &client,
             "example",
             "1.0",
-            &"x86_64-pc-windows-msvc".parse().unwrap(),
-            &"4.5".parse().unwrap()
+            &BinaryPlatform::Windows(Architecture::X86_64),
+            &"4.5".parse().unwrap(),
+            BinaryFile::default()
         )
         .await
         .unwrap()
@@ -424,8 +437,9 @@ async fn all_endpoints_preserve_prefixes_and_native_statuses() {
             &client,
             "example",
             "1.0",
-            &"aarch64-apple-darwin".parse().unwrap(),
-            &"4.5".parse().unwrap()
+            &BinaryPlatform::MacOs(arm64()),
+            &"4.5".parse().unwrap(),
+            BinaryFile::default()
         )
         .await
         .unwrap()
@@ -449,113 +463,262 @@ async fn binary_routes_follow_r_version_and_preserve_version_spelling() {
     let mut server = mockito::Server::new_async().await;
     let client = reqwest::Client::new().into();
     let repo = Repository::new(format!("{}/prefix/", server.url()).parse().unwrap()).unwrap();
-    for (triple, r, path) in [
+    for (target, r, path) in [
         (
-            "aarch64-apple-darwin",
+            BinaryPlatform::MacOs(arm64()),
             "4.5.2",
             "bin/macosx/big-sur-arm64/contrib/4.5/example_01.0-2.tgz",
         ),
         (
-            "aarch64-apple-darwin",
+            BinaryPlatform::MacOs(arm64()),
             "4.6.0",
             "bin/macosx/sonoma-arm64/contrib/4.6/example_01.0-2.tgz",
         ),
         (
-            "x86_64-apple-darwin",
+            BinaryPlatform::MacOs(Architecture::X86_64),
             "4.6.0",
             "bin/macosx/big-sur-x86_64/contrib/4.6/example_01.0-2.tgz",
         ),
         (
-            "x86_64-apple-darwin",
+            BinaryPlatform::MacOs(Architecture::X86_64),
             "4.2.3",
             "bin/macosx/contrib/4.2/example_01.0-2.tgz",
         ),
         (
-            "x86_64-apple-darwin",
+            BinaryPlatform::MacOs(Architecture::X86_64),
             "4.3.0",
             "bin/macosx/big-sur-x86_64/contrib/4.3/example_01.0-2.tgz",
         ),
         (
-            "x86_64-apple-darwin",
+            BinaryPlatform::MacOs(Architecture::X86_64),
             "3.6.3",
             "bin/macosx/el-capitan/contrib/3.6/example_01.0-2.tgz",
         ),
         (
-            "x86_64-pc-windows-msvc",
+            BinaryPlatform::Windows(Architecture::X86_64),
             "4.5.1",
             "bin/windows/contrib/4.5/example_01.0-2.zip",
+        ),
+        (
+            noble(),
+            "4.6.1",
+            "bin/linux/noble-x86_64/contrib/4.6/example_01.0-2.tar.xz",
+        ),
+        (
+            noble(),
+            "4.5.2",
+            "bin/linux/noble-x86_64/contrib/4.5/example_01.0-2.tar.xz",
+        ),
+        (
+            BinaryPlatform::Linux(
+                arm64(),
+                LinuxDistribution::Debian("trixie".parse().unwrap()),
+            ),
+            "4.6.0",
+            "bin/linux/trixie-aarch64/contrib/4.6/example_01.0-2.tar.xz",
         ),
     ] {
         let response = server
             .mock("GET", format!("/prefix/{path}").as_str())
-            .with_status(410)
-            .with_body("gone")
+            .with_body("binary")
             .create_async()
             .await;
         let version: Version = "01.0-2".parse().unwrap();
-        let artifact = repo
-            .binary(
+        assert_eq!(
+            repo.binary(
                 &client,
                 "example",
                 &version,
-                &triple.parse().unwrap(),
+                &target,
                 &r.parse().unwrap(),
+                BinaryFile::default()
             )
             .await
-            .unwrap();
-        assert_eq!(artifact.status(), reqwest::StatusCode::GONE);
-        assert_eq!(artifact.text().await.unwrap(), "gone");
+            .unwrap()
+            .text()
+            .await
+            .unwrap(),
+            "binary"
+        );
         response.assert_async().await;
     }
 }
 
 #[tokio::test]
-async fn binary_index_uses_triple_and_rejects_unsupported_targets() {
+async fn binary_index_uses_target_and_rejects_unsupported_targets() {
     let mut server = mockito::Server::new_async().await;
     let repo = Repository::new(server.url().parse().unwrap()).unwrap();
     let client = reqwest::Client::new().into();
-    let target = "aarch64-apple-darwin".parse().unwrap();
     let r = "4.5.1".parse().unwrap();
-    let index = server
+    let mac_index = server
         .mock("GET", "/bin/macosx/big-sur-arm64/contrib/4.5/PACKAGES")
         .with_body("Package: example\nVersion: 1.0\n")
         .create_async()
         .await;
-    assert_eq!(
-        repo.binary_packages(&client, &target, &r)
+    let linux_index = server
+        .mock("GET", "/bin/linux/noble-x86_64/contrib/4.5/PACKAGES")
+        .with_body("Package: example\nVersion: 1.0\n")
+        .create_async()
+        .await;
+    for target in [BinaryPlatform::MacOs(arm64()), noble()] {
+        assert_eq!(
+            repo.binary_packages(&client, &target, &r)
+                .await
+                .unwrap()
+                .len(),
+            1
+        );
+    }
+    for target in [
+        BinaryPlatform::Windows(arm64()),
+        BinaryPlatform::Linux(
+            Architecture::Riscv64(target_lexicon::Riscv64Architecture::Riscv64gc),
+            LinuxDistribution::Debian("trixie".parse().unwrap()),
+        ),
+        BinaryPlatform::MacOs(Architecture::X86_32(
+            target_lexicon::X86_32Architecture::I686,
+        )),
+    ] {
+        assert!(matches!(
+            repo.binary_packages(&client, &target, &r).await,
+            Err(BinaryPackagesError::Routing(RoutingError))
+        ));
+        assert!(matches!(
+            repo.binary(
+                &client,
+                "example",
+                "1.0",
+                &target,
+                &r,
+                BinaryFile::default()
+            )
+            .await,
+            Err(BinaryError::Routing(RoutingError))
+        ));
+    }
+    mac_index.assert_async().await;
+    linux_index.assert_async().await;
+}
+
+#[tokio::test]
+async fn listed_binary_files_resolve_like_r() {
+    let mut server = mockito::Server::new_async().await;
+    let client = reqwest::Client::new().into();
+    let r = "4.6.1".parse().unwrap();
+    let windows = BinaryPlatform::Windows(Architecture::X86_64);
+    let contrib = "/repo/bin/linux/noble-x86_64/contrib/4.6";
+    let mocks = [
+        server
+            .mock("GET", format!("{contrib}/file_1.0.tar.gz").as_str())
+            .match_query(mockito::Matcher::UrlEncoded("token".into(), "t".into()))
+            .create_async()
+            .await,
+        server
+            .mock(
+                "GET",
+                format!("{contrib}/nested/dir/nested_1.0.tar.gz").as_str(),
+            )
+            .match_query(mockito::Matcher::Any)
+            .create_async()
+            .await,
+        server
+            .mock("GET", format!("{contrib}/universe_1.0.tar.gz").as_str())
+            .match_query(mockito::Matcher::AllOf(vec![
+                mockito::Matcher::UrlEncoded("sha256".into(), "abc".into()),
+                mockito::Matcher::UrlEncoded("file".into(), "/universe_1.0.tar.xz".into()),
+            ]))
+            .create_async()
+            .await,
+        server
+            .mock(
+                "GET",
+                "/repo/bin/windows/contrib/4.6/4.6.0/Recommended/windows_01.0-2.zip",
+            )
+            .match_query(mockito::Matcher::Any)
+            .create_async()
+            .await,
+    ];
+    let repo = Repository::new(format!("{}/repo?token=t", server.url()).parse().unwrap()).unwrap();
+    for (package, version, platform, file) in [
+        (
+            "file",
+            "1.0",
+            noble(),
+            BinaryFile {
+                path: None,
+                file: Some("file_1.0.tar.gz"),
+            },
+        ),
+        (
+            "nested",
+            "1.0",
+            noble(),
+            BinaryFile {
+                path: Some("./nested/dir"),
+                file: Some("nested_1.0.tar.gz"),
+            },
+        ),
+        (
+            "universe",
+            "1.0",
+            noble(),
+            BinaryFile {
+                path: Some("universe_1.0.tar.gz?sha256=abc&file="),
+                file: None,
+            },
+        ),
+        (
+            "windows",
+            "01.0-2",
+            windows.clone(),
+            BinaryFile {
+                path: Some("4.6.0/Recommended"),
+                file: None,
+            },
+        ),
+    ] {
+        let status = repo
+            .binary(&client, package, version, &platform, &r, file)
             .await
             .unwrap()
-            .len(),
-        1
-    );
-    assert!(matches!(
-        repo.binary_packages(&client, &"x86_64-unknown-linux-gnu".parse().unwrap(), &r)
-            .await,
-        Err(BinaryPackagesError::Routing(RoutingError))
-    ));
-    assert!(matches!(
-        repo.binary(
-            &client,
-            "example",
-            "1.0",
-            &"x86_64-unknown-linux-gnu".parse().unwrap(),
-            &r
-        )
-        .await,
-        Err(BinaryError::Routing(RoutingError))
-    ));
-    assert!(matches!(
-        repo.binary(
-            &client,
-            "example",
-            "1.0",
-            &"aarch64-pc-windows-msvc".parse().unwrap(),
-            &r
-        )
-        .await,
-        Err(BinaryError::Routing(RoutingError))
-    ));
-    index.assert_async().await;
+            .status();
+        assert_eq!(status, reqwest::StatusCode::OK, "{package}");
+    }
+    for mock in mocks {
+        mock.assert_async().await;
+    }
+
+    for file in [
+        BinaryFile {
+            path: None,
+            file: Some("../../../../../src/contrib/up_1.0.tar.gz"),
+        },
+        BinaryFile {
+            path: Some("/elsewhere"),
+            file: None,
+        },
+        BinaryFile {
+            path: None,
+            file: Some("https://elsewhere.example/url_1.0.tar.gz"),
+        },
+        BinaryFile {
+            path: Some("//elsewhere.example"),
+            file: None,
+        },
+        BinaryFile {
+            path: None,
+            file: Some(""),
+        },
+    ] {
+        assert!(
+            matches!(
+                repo.binary(&client, "escape", "1.0", &noble(), &r, file)
+                    .await,
+                Err(BinaryError::InvalidFile(_))
+            ),
+            "{file:?}"
+        );
+    }
 }
 
 #[tokio::test]

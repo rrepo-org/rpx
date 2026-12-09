@@ -10,7 +10,7 @@ use reqwest_tracing::{
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io::IsTerminal;
 use std::sync::{Arc, LazyLock};
-use target_lexicon::{Aarch64Architecture, Architecture, OperatingSystem, Triple};
+use target_lexicon::Triple;
 use thiserror::Error;
 use tracing::Span;
 use tracing_indicatif::span_ext::IndicatifSpanExt;
@@ -335,26 +335,9 @@ pub enum BinaryArtifactRequestError {
     Request(#[from] reqwest_middleware::Error),
 }
 
-pub(crate) fn r_macos_binary_target(
-    target: &Triple,
-) -> Result<&'static str, BinaryArtifactRequestError> {
-    match (target.operating_system, target.architecture) {
-        (
-            OperatingSystem::Darwin(_) | OperatingSystem::MacOSX(_),
-            Architecture::Aarch64(Aarch64Architecture::Aarch64),
-        ) => Ok("big-sur-arm64"),
-        (OperatingSystem::Darwin(_) | OperatingSystem::MacOSX(_), Architecture::X86_64) => {
-            Ok("big-sur-x86_64")
-        }
-        _ => Err(BinaryArtifactRequestError::UnsupportedTarget {
-            target: target.clone(),
-        }),
-    }
-}
-
 #[cfg(test)]
 mod tests {
-    use super::{BinaryArtifactRequestError, display_safe_url, r_macos_binary_target};
+    use super::display_safe_url;
 
     #[test]
     fn display_safe_url_removes_credentials_query_and_fragment() {
@@ -367,19 +350,5 @@ mod tests {
             display_safe_url(&url).as_str(),
             "https://example.test/repository/src/contrib/PACKAGES"
         );
-    }
-
-    #[test]
-    fn derives_r_macos_binary_targets_from_target_lexicon() {
-        let arm = "aarch64-apple-darwin".parse().unwrap();
-        let x86 = "x86_64-apple-darwin".parse().unwrap();
-        let linux = "x86_64-unknown-linux-gnu".parse().unwrap();
-
-        assert_eq!(r_macos_binary_target(&arm).unwrap(), "big-sur-arm64");
-        assert_eq!(r_macos_binary_target(&x86).unwrap(), "big-sur-x86_64");
-        assert!(matches!(
-            r_macos_binary_target(&linux),
-            Err(BinaryArtifactRequestError::UnsupportedTarget { .. })
-        ));
     }
 }

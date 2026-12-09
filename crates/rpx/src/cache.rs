@@ -3,6 +3,7 @@ use crate::{
     project::cache_dir_path,
     repository::PackageRepository,
 };
+use linux_distribution::LinuxDistribution;
 use r_metadata::Version;
 use semver::Version as RVersion;
 use std::{
@@ -59,13 +60,30 @@ pub(crate) struct SourceArtifactCacheKey {
     version: Version,
 }
 
-#[derive(Clone, Debug, Eq, Hash, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct BinaryArtifactCacheKey {
     repository: RegistryCacheKey,
     package: String,
     version: Version,
     target: Triple,
+    distribution: Option<LinuxDistribution>,
     r_version: RVersion,
+}
+
+impl Hash for BinaryArtifactCacheKey {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        (
+            &self.repository,
+            &self.package,
+            &self.version,
+            &self.target,
+            &self.r_version,
+        )
+            .hash(state);
+        if let Some(distribution) = &self.distribution {
+            distribution.hash(state);
+        }
+    }
 }
 
 impl SourceArtifactCacheKey {
@@ -88,6 +106,7 @@ impl BinaryArtifactCacheKey {
         package: impl Into<String>,
         version: Version,
         target: Triple,
+        distribution: Option<LinuxDistribution>,
         r_version: RVersion,
     ) -> Self {
         Self {
@@ -95,6 +114,7 @@ impl BinaryArtifactCacheKey {
             package: package.into(),
             version,
             target,
+            distribution,
             r_version,
         }
     }
@@ -236,6 +256,7 @@ mod tests {
             "package",
             "1.2.3".parse().unwrap(),
             "x86_64-pc-windows-msvc".parse().unwrap(),
+            None,
             "4.3.0".parse().unwrap(),
         ));
         let windows_431 = binary_artifact_cache_path(&BinaryArtifactCacheKey::new(
@@ -243,6 +264,7 @@ mod tests {
             "package",
             "1.2.3".parse().unwrap(),
             "x86_64-pc-windows-msvc".parse().unwrap(),
+            None,
             "4.3.1".parse().unwrap(),
         ));
         let windows_arm = binary_artifact_cache_path(&BinaryArtifactCacheKey::new(
@@ -250,9 +272,22 @@ mod tests {
             "package",
             "1.2.3".parse().unwrap(),
             "aarch64-pc-windows-msvc".parse().unwrap(),
+            None,
             "4.3.0".parse().unwrap(),
         ));
 
+        let linux = |codename: &str| {
+            binary_artifact_cache_path(&BinaryArtifactCacheKey::new(
+                repository(),
+                "package",
+                "1.2.3".parse().unwrap(),
+                "x86_64-unknown-linux-gnu".parse().unwrap(),
+                Some(LinuxDistribution::Ubuntu(codename.parse().unwrap())),
+                "4.3.0".parse().unwrap(),
+            ))
+        };
+
+        assert_ne!(linux("noble"), linux("jammy"));
         assert_ne!(source, other_repository);
         assert_ne!(source, windows_430);
         assert_ne!(windows_430, windows_431);
@@ -304,6 +339,7 @@ mod tests {
                     "package",
                     version.clone(),
                     target,
+                    None,
                     r_version
                 ))
             );

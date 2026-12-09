@@ -17,6 +17,7 @@ pub struct CranRepository {
     packages: Cache<(), Arc<Packages>>,
     archive_versions: Cache<String, Option<BTreeSet<Version>>>,
     descriptions: Cache<(String, Version), Option<Arc<Description>>>,
+    binary_packages: Cache<(cran_sdk::BinaryPlatform, String), Option<Arc<Packages>>>,
 }
 
 impl std::fmt::Display for CranRepository {
@@ -33,6 +34,7 @@ impl CranRepository {
             packages: Cache::new(1),
             archive_versions: Cache::new(1024),
             descriptions: Cache::new(4096),
+            binary_packages: Cache::new(16),
         })
     }
 
@@ -78,6 +80,7 @@ impl CranRepository {
             packages,
             archive_versions: Cache::new(1024),
             descriptions: Cache::new(4096),
+            binary_packages: Cache::new(16),
         })
     }
 
@@ -215,28 +218,106 @@ impl CranRepository {
             .await
     }
 
+    pub async fn binary_packages_index(
+        &self,
+        platform: &cran_sdk::BinaryPlatform,
+        r_version: &Version,
+    ) -> Result<Option<Arc<Packages>>, RepositoryError> {
+        self.binary_packages
+            .try_get_with((platform.clone(), r_version.to_string()), async {
+                match self
+                    .source
+                    .binary_packages(&http::client(), platform, r_version)
+                    .await
+                {
+                    Ok(packages) => Ok(Some(Arc::new(packages))),
+                    Err(cran_sdk::BinaryPackagesError::Routing(_)) => Ok(None),
+                    Err(cran_sdk::BinaryPackagesError::Packages(
+                        cran_sdk::PackagesError::Fetch(cran_sdk::FetchError::Response(error)),
+                    )) if matches!(
+                        error.status(),
+                        Some(reqwest::StatusCode::NOT_FOUND | reqwest::StatusCode::GONE)
+                    ) =>
+                    {
+                        Ok(None)
+                    }
+                    Err(cran_sdk::BinaryPackagesError::Packages(error)) => {
+                        Err(RepositoryError::from(error))
+                    }
+                }
+            })
+            .await
+            .map_err(Arc::unwrap_or_clone)
+    }
+
+    /// Prefer the index's `Path`/`File` for this version, then R's default name.
     pub async fn binary(
         &self,
         package: &str,
         version: &Version,
-        target: &target_lexicon::Triple,
+        platform: &cran_sdk::BinaryPlatform,
         r_version: &semver::Version,
     ) -> Result<reqwest::Response, http::BinaryArtifactRequestError> {
         let client = http::client();
         let r_version: Version = format!("{}.{}", r_version.major, r_version.minor)
             .parse()
             .expect("numeric R major/minor version");
-        self.source
-            .binary(&client, package, version, target, &r_version)
-            .await
-            .map_err(|error| match error {
-                cran_sdk::BinaryError::Request(error) => error.into(),
-                cran_sdk::BinaryError::Routing(_) => {
-                    http::BinaryArtifactRequestError::UnsupportedTarget {
-                        target: target.clone(),
+        let (index, default) = tokio::join!(
+            self.binary_packages_index(platform, &r_version),
+            self.source.binary(
+                &client,
+                package,
+                version,
+                platform,
+                &r_version,
+                cran_sdk::BinaryFile::default(),
+            )
+        );
+        let listed = index
+            .inspect_err(|error| tracing::debug!(%error, "binary index unavailable"))
+            .ok()
+            .flatten()
+            .and_then(|packages| {
+                packages.records().find_map(|record| {
+                    let field = |name| record.field(name).map(|value| value.as_str().to_owned());
+                    if field("Package")? != package {
+                        return None;
                     }
+                    let listed = field("Version")?;
+                    (listed.parse::<Version>().ok()? == *version)
+                        .then(|| (listed, field("Path"), field("File")))
+                })
+            });
+        if let Some((listed_version, path, file)) = listed
+            && (path.is_some() || file.is_some())
+        {
+            let file = cran_sdk::BinaryFile {
+                path: path.as_deref(),
+                file: file.as_deref(),
+            };
+            match self
+                .source
+                .binary(&client, package, listed_version, platform, &r_version, file)
+                .await
+            {
+                Ok(response) if response.status().is_success() => return Ok(response),
+                Ok(response) => tracing::debug!(
+                    status = %response.status(),
+                    "listed binary unavailable; using the default name"
+                ),
+                Err(error) => {
+                    tracing::debug!(%error, "listed binary unavailable; using the default name");
                 }
-            })
+            }
+        }
+        default.map_err(|error| match error {
+            cran_sdk::BinaryError::Request(error) => error.into(),
+            cran_sdk::BinaryError::Routing(_) | cran_sdk::BinaryError::InvalidFile(_) => {
+                http::BinaryArtifactRequestError::UnsupportedTarget {
+                    target: target_lexicon::HOST,
+                }
+            }
+        })
     }
 }
 
@@ -310,6 +391,86 @@ mod tests {
             )
             .unwrap();
         archive.into_inner().unwrap().finish().unwrap()
+    }
+
+    #[tokio::test]
+    async fn binary_prefers_the_listed_file_then_the_default_name() {
+        let platform = cran_sdk::BinaryPlatform::Linux(
+            target_lexicon::Architecture::X86_64,
+            cran_sdk::LinuxDistribution::Ubuntu("noble".parse().unwrap()),
+        );
+        let contrib = "/bin/linux/noble-x86_64/contrib/4.6";
+        for (case, index_status, index_body, listed_status, expected) in [
+            (
+                "listed",
+                200,
+                "Package: example\nVersion: 1.0\nFile: example_1.0.tar.gz\n",
+                Some(200),
+                "listed",
+            ),
+            (
+                "listed missing",
+                200,
+                "Package: example\nVersion: 1.0\nFile: example_1.0.tar.gz\n",
+                Some(404),
+                "default",
+            ),
+            (
+                "unlisted fields",
+                200,
+                "Package: example\nVersion: 1.0\n",
+                None,
+                "default",
+            ),
+            (
+                "other version",
+                200,
+                "Package: example\nVersion: 2.0\nFile: example_2.0.tar.gz\n",
+                None,
+                "default",
+            ),
+            ("no index", 404, "", None, "default"),
+        ] {
+            let mut server = mockito::Server::new_async().await;
+            let repo =
+                CranRepository::new(server.url().parse().unwrap(), ArchiveSupport::Unavailable)
+                    .unwrap();
+            let index = server
+                .mock("GET", format!("{contrib}/PACKAGES").as_str())
+                .with_status(index_status)
+                .with_body(index_body)
+                .expect(1)
+                .create_async()
+                .await;
+            let default = server
+                .mock("GET", format!("{contrib}/example_1.0.tar.xz").as_str())
+                .with_body("default")
+                .expect(2)
+                .create_async()
+                .await;
+            let listed = server
+                .mock("GET", format!("{contrib}/example_1.0.tar.gz").as_str())
+                .with_status(listed_status.unwrap_or(500))
+                .with_body("listed")
+                .expect(if listed_status.is_some() { 2 } else { 0 })
+                .create_async()
+                .await;
+            let version = "1.0".parse().unwrap();
+            let r_version = "4.6.1".parse().unwrap();
+            for _ in 0..2 {
+                let body = repo
+                    .binary("example", &version, &platform, &r_version)
+                    .await
+                    .unwrap()
+                    .text()
+                    .await
+                    .unwrap();
+                assert_eq!(body, expected, "{case}");
+            }
+            index.assert_async().await;
+            default.assert_async().await;
+            listed.assert_async().await;
+        }
     }
 
     #[tokio::test]

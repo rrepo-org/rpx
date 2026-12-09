@@ -43,7 +43,7 @@ initializers. The SDK never unwraps it to bypass the middleware chain.
 - `current_description`, `archive_description`: DESCRIPTION from the requested
   source archive, without writing files.
 - `binary`, `binary_packages`: artifact responses and validated indexes for a
-  `&target_lexicon::Triple` and `&r_metadata::Version` runtime version.
+  `&BinaryPlatform` and `&r_metadata::Version` runtime version.
 - `description_from_source`: independently usable streamed DESCRIPTION parsing.
 
 Metadata methods check HTTP status before parsing. Raw artifact/archive-root
@@ -58,15 +58,18 @@ slash once. Prefixes, query parameters, and encoded path segments are preserved.
 ## Binary routing
 
 ```rust,no_run
-use cran_sdk::{Repository, Version};
+use cran_sdk::{BinaryFile, BinaryPlatform, Repository, Version};
+use target_lexicon::{Aarch64Architecture, Architecture};
 # async fn example() -> Result<(), Box<dyn std::error::Error>> {
 let cran = Repository::new("https://cloud.r-project.org".parse()?)?;
 let client = reqwest::Client::new().into();
-let triple = "aarch64-apple-darwin".parse().expect("valid target triple");
+let platform = BinaryPlatform::MacOs(Architecture::Aarch64(Aarch64Architecture::Aarch64));
 let r: Version = "4.6.1".parse()?;
 let version: Version = "0.6-39".parse()?;
-let index = cran.binary_packages(&client, &triple, &r).await?;
-let artifact = cran.binary(&client, "digest", &version, &triple, &r).await?;
+let index = cran.binary_packages(&client, &platform, &r).await?;
+let artifact = cran
+    .binary(&client, "digest", &version, &platform, &r, BinaryFile::default())
+    .await?;
 # let _ = (index, artifact);
 # Ok(())
 # }
@@ -82,8 +85,18 @@ through 3.6, the unqualified macOS directory for 4.0–4.2, Big Sur from 4.3).
 Historical series may require the CRAN archive mirror as the repository base.
 See [CRAN macOS](https://cran.r-project.org/bin/macosx/).
 
-Linux binary routing is deferred. Unsupported triples return a routing error
-before making a request.
+Linux platforms carry a `LinuxDistribution` from the `linux-distribution` crate:
+`BinaryPlatform::Linux(Architecture::X86_64, LinuxDistribution::Ubuntu(noble))`
+routes to `bin/linux/noble-x86_64/contrib/<x.y>`, the layout R 4.6 defines for
+`linux.binary.<build>` package types, for every R version.
+
+`BinaryFile` carries a binary `PACKAGES` entry's `Path` and `File` fields, and
+`binary` resolves them like R's `download.packages`: `[Path/]File`, with R's
+default name `<package>_<version>.zip`, `.tgz` or `.tar.xz` when `File` is
+missing. `BinaryFile::default()` requests the default name. Files that resolve
+outside the directory are refused.
+
+Unsupported targets return a routing error before making a request.
 
 ## Archive listings
 

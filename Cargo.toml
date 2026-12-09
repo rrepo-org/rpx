@@ -2,6 +2,9 @@
 resolver = "3"
 members = ["crates/*"]
 
+[workspace.dependencies]
+linux-distribution = { path = "crates/linux-distribution" }
+
 [profile.dist]
 inherits = "release"
 lto = "thin"
