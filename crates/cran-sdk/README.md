@@ -43,7 +43,7 @@ initializers. The SDK never unwraps it to bypass the middleware chain.
 - `current_description`, `archive_description`: DESCRIPTION from the requested
   source archive, without writing files.
 - `binary`, `binary_packages`: artifact responses and validated indexes for a
-  `&target_lexicon::Triple` and `&r_metadata::Version` runtime version.
+  `&BinaryPlatform` and `&r_metadata::Version` runtime version.
 - `description_from_source`: independently usable streamed DESCRIPTION parsing.
 
 Metadata methods check HTTP status before parsing. Raw artifact/archive-root

@@ -4,13 +4,27 @@ All notable changes to rpx are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and rpx adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-[Unreleased]: https://github.com/rrepo-org/rpx/compare/v2.1.1...HEAD
+[Unreleased]: https://github.com/rrepo-org/rpx/compare/v2.2.0...HEAD
+[2.2.0]: https://github.com/rrepo-org/rpx/compare/v2.1.1...v2.2.0
 [2.1.1]: https://github.com/rrepo-org/rpx/compare/v2.1.0...v2.1.1
 [2.1.0]: https://github.com/rrepo-org/rpx/compare/v2.0.1...v2.1.0
 [2.0.1]: https://github.com/rrepo-org/rpx/compare/v2.0.0...v2.0.1
 [2.0.0]: https://github.com/rrepo-org/rpx/compare/v1.7.0...v2.0.0
 
 ## [Unreleased]
+
+## [2.2.0]
+
+### Added
+
+- Install Linux binaries from CRAN-like repositories that use R's `bin/linux/<codename>-<arch>/contrib/<x.y>` layout, for Ubuntu and Debian on x86_64 and aarch64 and any R version. rpx reads the distribution from `/etc/os-release` and falls back to source packages when it is unsupported or no binary is available.
+- Request the `Path`/`File` that a binary `PACKAGES` index lists for the locked version, then R's default file name, so binaries of older versions are found when a newer version is current.
+- Install bzip2- and zstd-compressed binary archives with `r-package-installer` 0.2.1.
+
+### Changed
+
+- CRAN-like repositories fetch their binary `PACKAGES` index once per sync on every platform.
+- Linux binary cache entries are keyed by distribution. Existing Windows and macOS cache entries remain valid.
 
 ## [2.1.1]
 

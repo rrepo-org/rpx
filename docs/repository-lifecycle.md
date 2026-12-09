@@ -15,11 +15,12 @@ their complete chain and request initializers. SDK descriptors own only their UR
 The dependency direction is `rpx -> SDKs -> reqwest/middleware + metadata parsers`.
 Neither SDK imports rpx or the other SDK. rpx's HTTP module configures the shared
 client, authentication, HTTP tracing/progress, and URL display. Both SDKs own
-Windows/macOS binary routing from a triple and metadata R version, including the
-R 4.6 ARM64 transition to Sonoma. `cran-sdk` also routes Linux binaries from a
-`LinuxDistribution` and resolves their file names from the binary `PACKAGES`
-index or guessed candidates; `rrepo-sdk` has no Linux route yet.
-The existing HTTP-module mapping is still used by R installation.
+binary routing from a target and metadata R version, including the R 4.6 ARM64
+transition to Sonoma. `cran-sdk` takes a `BinaryPlatform`, which adds Linux as
+`bin/linux/<codename>-<arch>/contrib/<x.y>` for Ubuntu and Debian; `rrepo-sdk`
+takes a triple and has no Linux route yet. rpx detects the platform once per run,
+reading the distribution from os-release, and installs from source when it is
+unsupported.
 Both SDKs validate/normalize base URLs at construction. The adapters delegate URL
 identity to their SDK descriptor, using the same no-trailing-slash convention as
 application configuration and lockfile parsing (host-root URLs retain `/`).
@@ -114,6 +115,9 @@ an arbitrary history when the server offers no listing.
 
 Source requests for metadata do not populate a new persistent metadata store.
 Sync retains its existing artifact cache and binary-first download behavior.
+For a CRAN-like repository, the adapter caches each binary `PACKAGES` index like
+the source index. A listed `Path`/`File` for the exact version is requested first,
+then R's default file name; an unlisted version requests the default name only.
 
 ## Compatibility
 
