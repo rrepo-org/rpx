@@ -17,3 +17,6 @@ install-updater = false
 endpoint = "https://weu.codesigning.azure.net/"
 account-name = "rpx-signing-account"
 certificate-profile-name = "rpx-public-trust"
+
+[dist.github-custom-runners]
+aarch64-apple-darwin = "macos-15"
