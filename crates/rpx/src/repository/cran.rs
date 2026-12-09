@@ -226,12 +226,33 @@ impl CranRepository {
         let r_version: Version = format!("{}.{}", r_version.major, r_version.minor)
             .parse()
             .expect("numeric R major/minor version");
+        let platform = match target.operating_system {
+            target_lexicon::OperatingSystem::Windows => {
+                cran_sdk::BinaryPlatform::Windows(target.architecture)
+            }
+            target_lexicon::OperatingSystem::Darwin(_)
+            | target_lexicon::OperatingSystem::MacOSX(_) => {
+                cran_sdk::BinaryPlatform::MacOs(target.architecture)
+            }
+            _ => {
+                return Err(http::BinaryArtifactRequestError::UnsupportedTarget {
+                    target: target.clone(),
+                });
+            }
+        };
         self.source
-            .binary(&client, package, version, target, &r_version)
+            .binary(
+                &client,
+                package,
+                version,
+                &platform,
+                &r_version,
+                cran_sdk::BinaryFile::default(),
+            )
             .await
             .map_err(|error| match error {
                 cran_sdk::BinaryError::Request(error) => error.into(),
-                cran_sdk::BinaryError::Routing(_) => {
+                cran_sdk::BinaryError::Routing(_) | cran_sdk::BinaryError::InvalidFile(_) => {
                     http::BinaryArtifactRequestError::UnsupportedTarget {
                         target: target.clone(),
                     }

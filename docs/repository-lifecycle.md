@@ -16,7 +16,9 @@ The dependency direction is `rpx -> SDKs -> reqwest/middleware + metadata parser
 Neither SDK imports rpx or the other SDK. rpx's HTTP module configures the shared
 client, authentication, HTTP tracing/progress, and URL display. Both SDKs own
 Windows/macOS binary routing from a triple and metadata R version, including the
-R 4.6 ARM64 transition to Sonoma. Linux binary routing is deferred.
+R 4.6 ARM64 transition to Sonoma. `cran-sdk` also routes Linux binaries from a
+`LinuxDistribution` and resolves their file names from the binary `PACKAGES`
+index or guessed candidates; `rrepo-sdk` has no Linux route yet.
 The existing HTTP-module mapping is still used by R installation.
 Both SDKs validate/normalize base URLs at construction. The adapters delegate URL
 identity to their SDK descriptor, using the same no-trailing-slash convention as

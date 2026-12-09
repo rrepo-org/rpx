@@ -1,0 +1,9 @@
+[package]
+name = "linux-distribution"
+version = "0.1.0"
+edition = "2024"
+publish = false
+description = "Identify the Linux distribution and release from os-release"
+
+[dependencies]
+thiserror = "2"

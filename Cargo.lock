@@ -496,6 +496,7 @@ dependencies = [
  "flate2",
  "futures-util",
  "http",
+ "linux-distribution",
  "mockito",
  "r-description-parser 0.3.0",
  "r-metadata 0.3.0",
@@ -1367,6 +1368,13 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "6480ccc157a1389bb2e4891b24751b0f798ba640d22386f23143fbcc89da195a"
 dependencies = [
  "libc",
+]
+
+[[package]]
+name = "linux-distribution"
+version = "0.1.0"
+dependencies = [
+ "thiserror",
 ]
 
 [[package]]

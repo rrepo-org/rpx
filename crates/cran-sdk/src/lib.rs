@@ -19,7 +19,8 @@ use std::collections::BTreeSet;
 use thiserror::Error;
 
 mod binary;
-pub use binary::{BinaryError, BinaryPackagesError, RoutingError};
+pub use binary::{BinaryError, BinaryFile, BinaryPackagesError, BinaryPlatform, RoutingError};
+pub use linux_distribution::{Codename, LinuxDistribution};
 
 #[derive(Debug, Error)]
 pub enum FetchError {
