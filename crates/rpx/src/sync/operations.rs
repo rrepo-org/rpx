@@ -14,6 +14,7 @@ use crate::{
 };
 use cran_sdk::{BinaryPlatform, LinuxDistribution};
 use futures_util::StreamExt;
+use linux_distribution::OsRelease;
 use miette::Diagnostic;
 use r_metadata::Version;
 use r_package_installer::{
@@ -595,6 +596,30 @@ fn binary_platform() -> Option<&'static BinaryPlatform> {
         .as_ref()
 }
 
+fn source_build_system() -> Option<&'static str> {
+    static SYSTEM: OnceLock<Option<String>> = OnceLock::new();
+    SYSTEM
+        .get_or_init(|| {
+            if HOST.operating_system != OperatingSystem::Linux {
+                return None;
+            }
+            let release = OsRelease::read()
+                .inspect_err(
+                    |error| tracing::debug!(%error, "source builds are not keyed by distribution"),
+                )
+                .ok()?;
+            let field = |key| release.get(key).filter(|value| !value.is_empty());
+            let id = field("ID").unwrap_or("linux");
+            Some(
+                match field("VERSION_ID").or_else(|| field("VERSION_CODENAME")) {
+                    Some(version) => format!("{id} {version}"),
+                    None => id.to_string(),
+                },
+            )
+        })
+        .as_deref()
+}
+
 fn registry_binary_location(
     registry: &RegistryCacheKey,
     package: &str,
@@ -758,6 +783,9 @@ fn installer_build_key(
         for (name, version) in &dependencies {
             field(name.as_bytes());
             field(version.as_deref().unwrap_or("").as_bytes());
+        }
+        if let Some(system) = source_build_system() {
+            field(system.as_bytes());
         }
     }
     CacheKey::from_digest(InstallerDigest::from_bytes(hasher.finalize().into()))
@@ -1295,6 +1323,65 @@ mod tests {
         let relocated = artifacts("cache/relocated").each_ref().map(key);
         assert_eq!(original, relocated);
         assert_eq!(original.iter().collect::<BTreeSet<_>>().len(), 2);
+    }
+
+    #[test]
+    fn installer_build_key_adds_the_system_only_to_source_builds() {
+        let dependencies = vec![("dependency".to_string(), Some("1.0.0".to_string()))];
+        let key = |artifact: &PreparedArtifact| {
+            installer_build_key(
+                artifact,
+                InstallerDigest::from_bytes([1; 32]),
+                "package",
+                "1.0.0",
+                &semver::Version::new(4, 5, 1),
+                &dependencies,
+            )
+            .to_string()
+        };
+        let legacy = |kind: &[u8], source: bool| {
+            let mut hasher = Sha256::new();
+            let mut field = |value: &[u8]| {
+                hasher.update(value.len().to_le_bytes());
+                hasher.update(value);
+            };
+            field(b"v1");
+            field(kind);
+            field(&[1; 32]);
+            field(b"package");
+            field(b"1.0.0");
+            field(b"4.5.1");
+            field(HOST.to_string().as_bytes());
+            if source {
+                field(b"allow-non-staged=true");
+                field(b"dependency");
+                field(b"1.0.0");
+                if let Some(system) = source_build_system() {
+                    field(system.as_bytes());
+                }
+            }
+            CacheKey::from_digest(InstallerDigest::from_bytes(hasher.finalize().into())).to_string()
+        };
+
+        assert_eq!(
+            key(&PreparedArtifact::Source {
+                path: PathBuf::from("source.tar.gz"),
+            }),
+            legacy(b"source", true)
+        );
+        assert_eq!(
+            key(&PreparedArtifact::Binary {
+                path: PathBuf::from("binary.tar.gz"),
+            }),
+            legacy(b"binary", false)
+        );
+        assert_eq!(
+            source_build_system().is_some(),
+            cfg!(target_os = "linux")
+                && linux_distribution::OS_RELEASE_PATHS
+                    .iter()
+                    .any(|path| std::path::Path::new(path).exists())
+        );
     }
 
     #[test]

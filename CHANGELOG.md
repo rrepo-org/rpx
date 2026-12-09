@@ -26,6 +26,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - CRAN-like repositories fetch their binary `PACKAGES` index once per sync on every platform.
 - Linux binary cache entries are keyed by distribution. Existing Windows and macOS cache entries remain valid.
 
+### Fixed
+
+- Key Linux source-build cache entries by distribution release, so a shared cache no longer reuses packages compiled on another distribution. Existing Linux source-build entries rebuild once.
+
 ## [2.1.1]
 
 ### Fixed
