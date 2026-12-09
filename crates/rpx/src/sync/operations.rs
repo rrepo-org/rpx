@@ -12,6 +12,7 @@ use crate::{
     resolver::PackageVersion,
     ui::{progress_bar_style, progress_spinner_style},
 };
+use cran_sdk::{BinaryPlatform, LinuxDistribution};
 use futures_util::StreamExt;
 use miette::Diagnostic;
 use r_metadata::Version;
@@ -22,7 +23,7 @@ use r_package_installer::{
 use sha2::{Digest as _, Sha256};
 use std::{
     path::{Path, PathBuf},
-    sync::Arc,
+    sync::{Arc, OnceLock},
 };
 use target_lexicon::{HOST, OperatingSystem};
 use thiserror::Error;
@@ -407,58 +408,50 @@ pub(super) async fn download_package_artifact(
         );
         span.record("stage", "downloading binary");
         span.pb_set_message(&format!("{package} {version} downloading binary"));
-        match registry_binary_location(&registry, &package, &package_version, r_version.as_ref()) {
-            Ok(Some(path)) => {
-                let binary_result = async {
-                    match artifact_cache_entry(&path) {
-                        ArtifactCacheEntry::File => return Ok(()),
-                        ArtifactCacheEntry::Invalid => {
-                            return Err(DownloadPackageArtifactError::InvalidArtifact {
-                                path: path.clone(),
-                            });
-                        }
-                        ArtifactCacheEntry::Missing => {}
+        if let Some(platform) = binary_platform() {
+            let path = registry_binary_location(&registry, &package, &package_version, r_version.as_ref(), platform);
+            let binary_result = async {
+                match artifact_cache_entry(&path) {
+                    ArtifactCacheEntry::File => return Ok(()),
+                    ArtifactCacheEntry::Invalid => {
+                        return Err(DownloadPackageArtifactError::InvalidArtifact {
+                            path: path.clone(),
+                        });
                     }
-                    let response = match repository {
-                        PackageRepository::Rrepo(repo) => repo.binary(&package, package_version.version(), &HOST, &r_version).await,
-                        PackageRepository::Cran(repo) => repo.binary(&package, package_version.version(), &HOST, &r_version).await,
-                        PackageRepository::Git(_) | PackageRepository::Local(_) => return Err(DownloadPackageArtifactError::UnsupportedRepository),
-                    }
-                    .map_err(|source| DownloadPackageArtifactError::BinaryRequest { source })?
-                    .error_for_status()
-                    .map_err(|source| DownloadPackageArtifactError::Response {
-                        artifact: "binary",
-                        source,
-                    })?;
-                    span.record("artifact_kind", "binary");
-                    publish_artifact_response(path.clone(), response, &span).await
+                    ArtifactCacheEntry::Missing => {}
                 }
-                .await;
-
-                match binary_result {
-                    Ok(()) => {
-                        span.record("stage", "prepared");
-                        span.pb_set_message(&format!("{package} {version} prepared"));
-                        return Ok(PreparedArtifact::Binary { path });
-                    }
-                    Err(error @ DownloadPackageArtifactError::InvalidArtifact { .. }) => {
-                        return Err(error);
-                    }
-                    Err(error) => tracing::debug!(
-                        package = %package,
-                        version = %version,
-                        %error,
-                        "binary artifact unavailable; falling back to source"
-                    ),
+                let response = match repository {
+                    PackageRepository::Rrepo(repo) => repo.binary(&package, package_version.version(), &HOST, &r_version).await,
+                    PackageRepository::Cran(repo) => repo.binary(&package, package_version.version(), platform, &r_version).await,
+                    PackageRepository::Git(_) | PackageRepository::Local(_) => return Err(DownloadPackageArtifactError::UnsupportedRepository),
                 }
+                .map_err(|source| DownloadPackageArtifactError::BinaryRequest { source })?
+                .error_for_status()
+                .map_err(|source| DownloadPackageArtifactError::Response {
+                    artifact: "binary",
+                    source,
+                })?;
+                span.record("artifact_kind", "binary");
+                publish_artifact_response(path.clone(), response, &span).await
             }
-            Ok(None) => {}
-            Err(error) => tracing::debug!(
-                package = %package,
-                version = %version,
-                %error,
-                "binary artifact unavailable; falling back to source"
-            ),
+            .await;
+
+            match binary_result {
+                Ok(()) => {
+                    span.record("stage", "prepared");
+                    span.pb_set_message(&format!("{package} {version} prepared"));
+                    return Ok(PreparedArtifact::Binary { path });
+                }
+                Err(error @ DownloadPackageArtifactError::InvalidArtifact { .. }) => {
+                    return Err(error);
+                }
+                Err(error) => tracing::debug!(
+                    package = %package,
+                    version = %version,
+                    %error,
+                    "binary artifact unavailable; falling back to source"
+                ),
+            }
         }
 
         span.pb_set_style(&progress_spinner_style());
@@ -583,27 +576,44 @@ fn artifact_cache_entry(path: &Path) -> ArtifactCacheEntry {
     }
 }
 
+fn binary_platform() -> Option<&'static BinaryPlatform> {
+    static PLATFORM: OnceLock<Option<BinaryPlatform>> = OnceLock::new();
+    PLATFORM
+        .get_or_init(|| match HOST.operating_system {
+            OperatingSystem::Windows => Some(BinaryPlatform::Windows(HOST.architecture)),
+            OperatingSystem::Darwin(_) | OperatingSystem::MacOSX(_) => {
+                Some(BinaryPlatform::MacOs(HOST.architecture))
+            }
+            OperatingSystem::Linux => LinuxDistribution::current()
+                .inspect_err(|error| {
+                    tracing::debug!(%error, "binary artifacts unavailable; installing from source");
+                })
+                .ok()
+                .map(|distribution| BinaryPlatform::Linux(HOST.architecture, distribution)),
+            _ => None,
+        })
+        .as_ref()
+}
+
 fn registry_binary_location(
     registry: &RegistryCacheKey,
     package: &str,
     package_version: &PackageVersion,
     r_version: &semver::Version,
-) -> Result<Option<PathBuf>, http::BinaryArtifactRequestError> {
-    match HOST.operating_system {
-        OperatingSystem::Windows => {}
-        OperatingSystem::Darwin(_) | OperatingSystem::MacOSX(_) => {
-            http::r_macos_binary_target(&HOST)?;
-        }
-        _ => return Ok(None),
-    }
-    let path = binary_artifact_cache_path(&BinaryArtifactCacheKey::new(
+    platform: &BinaryPlatform,
+) -> PathBuf {
+    let distribution = match platform {
+        BinaryPlatform::Linux(_, distribution) => Some(distribution.clone()),
+        BinaryPlatform::Windows(_) | BinaryPlatform::MacOs(_) => None,
+    };
+    binary_artifact_cache_path(&BinaryArtifactCacheKey::new(
         registry.clone(),
         package,
         package_version.version().clone(),
         HOST.clone(),
+        distribution,
         r_version.clone(),
-    ));
-    Ok(Some(path))
+    ))
 }
 
 fn registry_source_path(

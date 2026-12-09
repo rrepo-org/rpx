@@ -343,3 +343,116 @@ fn installation_waits_for_dependency_installation_not_just_download() {
     f.assert_no_staging();
     f.close();
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn linux_binaries_use_the_listed_file_then_the_default_name() {
+    let Ok(distribution) = linux_distribution::LinuxDistribution::current() else {
+        eprintln!("skipping: unsupported Linux distribution");
+        return;
+    };
+    for (case, expected) in [
+        ("listed", "binary"),
+        ("default", "binary"),
+        ("missing", "source"),
+    ] {
+        let f = Fixture::new();
+        let mut repository = RepositoryFixture::new("Package: artifactpkg\nVersion: 1.0.0\n\n");
+        let source = f.root.join("source");
+        write_source(&source, "source");
+        repository.serve_package("artifactpkg", &source);
+
+        let built = f.root.join("built");
+        write_source(&built, "binary");
+        let library = f.root.join("binary-library");
+        fs::create_dir(&library).unwrap();
+        let output = f
+            .command("R", &f.root)
+            .args([
+                "CMD",
+                "INSTALL",
+                "--build",
+                "--no-docs",
+                "--no-help",
+                "--no-demo",
+                "-l",
+            ])
+            .arg(&library)
+            .arg(&built)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            super::support::diagnostic(&output)
+        );
+        let binary = fs::read_dir(&f.root)
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .find(|path| {
+                path.file_name()
+                    .and_then(|name| name.to_str())
+                    .is_some_and(|name| name.starts_with("artifactpkg_1.0.0_R_"))
+            })
+            .unwrap();
+        let bytes = fs::read(binary).unwrap();
+        let output = f
+            .command("Rscript", &f.root)
+            .args([
+                "-e",
+                "cat(R.version$major, strsplit(R.version$minor, '.', fixed = TRUE)[[1]][1], sep = '.')",
+            ])
+            .output()
+            .unwrap();
+        let series = String::from_utf8(output.stdout).unwrap();
+        let contrib = format!(
+            "/bin/linux/{}-{}/contrib/{series}",
+            distribution.codename(),
+            std::env::consts::ARCH
+        );
+        match case {
+            "listed" => {
+                repository.serve(
+                    &format!("{contrib}/PACKAGES"),
+                    200,
+                    b"Package: artifactpkg\nVersion: 1.0.0\nFile: listed/artifactpkg_1.0.0.tar.gz\n"
+                        .to_vec(),
+                );
+                repository.serve(
+                    &format!("{contrib}/listed/artifactpkg_1.0.0.tar.gz"),
+                    200,
+                    bytes,
+                );
+                repository.serve(
+                    &format!("{contrib}/artifactpkg_1.0.0.tar.xz"),
+                    404,
+                    Vec::new(),
+                );
+            }
+            "default" => {
+                repository.serve(&format!("{contrib}/PACKAGES"), 404, Vec::new());
+                repository.serve(&format!("{contrib}/artifactpkg_1.0.0.tar.xz"), 200, bytes);
+            }
+            _ => {
+                repository.serve(&format!("{contrib}/PACKAGES"), 404, Vec::new());
+                repository.serve(
+                    &format!("{contrib}/artifactpkg_1.0.0.tar.xz"),
+                    404,
+                    Vec::new(),
+                );
+            }
+        }
+
+        f.package();
+        f.set_field("Config/rpx/base-repository", &repository.url());
+        f.set_field("Imports", "artifactpkg");
+        f.success(&f.project, &["lock"]);
+        f.success(&f.project, &["sync", "--no-install-project"]);
+        f.r_assert(
+            &f.project,
+            &format!("stopifnot(artifactpkg::artifact_value() == '{expected}')"),
+        );
+        f.assert_no_staging();
+        f.close();
+    }
+}

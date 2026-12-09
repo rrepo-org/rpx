@@ -322,6 +322,16 @@ impl RepositoryFixture {
         self.server.url()
     }
 
+    pub fn serve(&mut self, path: &str, status: usize, body: Vec<u8>) {
+        self.mocks.push(
+            self.server
+                .mock("GET", path)
+                .with_status(status)
+                .with_body(body)
+                .create(),
+        );
+    }
+
     pub fn serve_package(&mut self, name: &str, source: &Path) {
         let compressed = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
         let mut archive = tar::Builder::new(compressed);
